@@ -6,19 +6,21 @@ var DEV_SENSOR_HUM = "wb-msw-v4_160/Humidity";
 var DEV_SENSOR_VOC = "wb-msw-v4_160/Air Quality";
 
 // Пороги с гистерезисом
-var HUM_ON  = 45;   // влажность для включения, %
-var HUM_OFF = 25;   // влажность для выключения, %
-var VOC_ON  = 600;  // VOC для включения
-var VOC_OFF = 450;  // VOC для выключения
+var HUM_ON  = 45;
+var HUM_OFF = 25;
+var VOC_ON  = 600;
+var VOC_OFF = 450;
 
-var OFF_DELAY_MS = 5 * 60 * 1000; // задержка выключения после света
+var OFF_DELAY_MS = 5 * 60 * 1000;
 var offTimer = null;
+
+// Флаг ручного включения кнопкой
+var manualOn = false;
 
 function isLightOn() {
   return dev[DEV_L1] === true || dev[DEV_L2] === true;
 }
 
-// Воздух «грязный» (нужна вентиляция) — с учётом гистерезиса
 function airDirty() {
   var h = dev[DEV_SENSOR_HUM];
   var v = dev[DEV_SENSOR_VOC];
@@ -30,7 +32,6 @@ function airDirty() {
 function airClean() {
   var h = dev[DEV_SENSOR_HUM];
   var v = dev[DEV_SENSOR_VOC];
-  // чисто, только если ОБА показателя ниже нижних порогов (или недоступны)
   var humOk = (typeof h !== "number") || h < HUM_OFF;
   var vocOk = (typeof v !== "number") || v < VOC_OFF;
   return humOk && vocOk;
@@ -47,6 +48,7 @@ function scheduleOff() {
   cancelOffTimer();
   offTimer = setTimeout(function () {
     offTimer = null;
+    manualOn = false;
     if (dev[DEV_FAN] !== false) {
       dev[DEV_FAN] = false;
     }
@@ -59,16 +61,41 @@ function setFan(state) {
   }
 }
 
-// Главная логика
+// Реакция на ручное нажатие кнопки вентилятора
+defineRule("FanManualButton", {
+  whenChanged: DEV_FAN,
+  then: function (newValue, devName, cellName) {
+    // Игнорируем изменения, сделанные самой автоматикой,
+    // реагируем только на «внешнее» переключение
+    if (newValue === true) {
+      manualOn = true;
+      // Свет уже погас — сразу запускаем таймер выключения
+      if (!isLightOn()) {
+        scheduleOff();
+      } else {
+        // Свет горит — таймер не нужен, держим вентилятор
+        cancelOffTimer();
+      }
+    } else {
+      // Ручное выключение кнопкой — сбрасываем всё
+      manualOn = false;
+      cancelOffTimer();
+    }
+  }
+});
+
 function controlFan() {
   if (isLightOn()) {
-    // Свет горит: пока тикает таймер выключения — снимаем его
+    // Свет горит:
+    // — если вентилятор был включён кнопкой, автоматика его не трогает
+    // — иначе управляем по датчикам
     cancelOffTimer();
-    if (airDirty()) {
-      setFan(true);
-    } else if (airClean() && dev[DEV_FAN] === true) {
-      // воздух уже чистый при горящем свете — можно выключить
-      setFan(false);
+    if (!manualOn) {
+      if (airDirty()) {
+        setFan(true);
+      } else if (airClean() && dev[DEV_FAN] === true) {
+        setFan(false);
+      }
     }
   } else {
     // Свет погас: если вентилятор работает — запускаем отсчёт 5 минут
